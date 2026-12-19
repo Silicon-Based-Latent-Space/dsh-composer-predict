@@ -1,6 +1,6 @@
 {
   "name": "dsh-composer-predict",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Next-message predictions for the DeepSeek Harness composer: after each assistant reply, a fresh model call drafts the user's likely next message as inline ghost text; Tab turns it into an editable draft.",
   "license": "MIT",
   "author": "HanaAyane",

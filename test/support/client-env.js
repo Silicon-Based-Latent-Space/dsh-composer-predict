@@ -216,21 +216,28 @@ export function createDOM() {
   document.querySelectorAll = (selector) => document.documentElement.querySelectorAll(selector);
   document.getElementById = (id) => document.documentElement.querySelector(`#${id}`);
 
-  const card = document.body.appendChild(new Element('div'));
-  card.setAttribute('data-composer-card', 'true');
-  const grow = card.appendChild(new Element('div'));
-  grow.setAttribute('class', 'grow');
-  const editor = grow.appendChild(new Element('div'));
-  editor.offsetLeft = 12;
-  editor.offsetTop = 7;
-  editor.clientWidth = 500;
-  editor.setAttribute('data-composer-input', 'true');
-  editor.setAttribute('contenteditable', 'true');
-  editor.isContentEditable = true;
-  const placeholder = grow.appendChild(new Element('div'));
-  placeholder.setAttribute('data-composer-placeholder', 'true');
-  const button = card.appendChild(new Element('button'));
-  document.activeElement = editor;
+  function createComposer() {
+    const seat = document.body.appendChild(new Element('div'));
+    seat.setAttribute('data-composer-seat', '');
+    const dockContainer = seat.appendChild(new Element('div'));
+    const card = seat.appendChild(new Element('div'));
+    card.setAttribute('data-composer-card', 'true');
+    const grow = card.appendChild(new Element('div'));
+    grow.setAttribute('class', 'grow');
+    const editor = grow.appendChild(new Element('div'));
+    editor.offsetLeft = 12;
+    editor.offsetTop = 7;
+    editor.clientWidth = 500;
+    editor.setAttribute('data-composer-input', 'true');
+    editor.setAttribute('contenteditable', 'true');
+    editor.isContentEditable = true;
+    const placeholder = grow.appendChild(new Element('div'));
+    placeholder.setAttribute('data-composer-placeholder', 'true');
+    const button = card.appendChild(new Element('button'));
+    return { seat, dockContainer, card, grow, editor, placeholder, button };
+  }
+  const composer = createComposer();
+  document.activeElement = composer.editor;
 
   const EDITOR_METRICS = {
     fontFamily: 'Inter, sans-serif', fontSize: '14px', fontWeight: '400', fontStyle: 'normal',
@@ -297,7 +304,7 @@ export function createDOM() {
     window, document, clock, Element,
     MutationObserver, ResizeObserver,
     deliverMutations, deliverResize, dispatch, getComputedStyle,
-    card, grow, editor, placeholder, button,
+    createComposer, ...composer,
     setCurrent(next) { current = next; },
     getCurrent: () => current,
   };
@@ -355,7 +362,7 @@ function createReact(dom) {
     },
   };
 
-  function mount(Component, initialProps) {
+  function mount(Component, initialProps, container) {
     const inst = {
       props: initialProps,
       hooks: [],
@@ -364,6 +371,8 @@ function createReact(dom) {
       dirty: false,
       tree: null,
     };
+    let ref = null;
+    let element = null;
 
     function renderOnce() {
       const ctx = { inst, hooks: inst.hooks, index: 0, pendingEffects: [], pendingSubs: [] };
@@ -376,6 +385,14 @@ function createReact(dom) {
         current = null;
       }
       inst.tree = tree;
+      const nextRef = container ? tree?.props?.ref ?? null : null;
+      if (nextRef !== ref) {
+        if (ref !== null) ref.current = null;
+        element?.remove();
+        element = nextRef === null ? null : container.appendChild(dom.document.createElement(tree.type));
+        if (nextRef !== null) nextRef.current = element;
+        ref = nextRef;
+      }
       // External-store subscriptions are committed before passive effects,
       // so an effect that updates a store can schedule a re-render just as it
       // does in React.
@@ -421,6 +438,8 @@ function createReact(dom) {
     function unmount() {
       if (!inst.mounted) return;
       inst.mounted = false;
+      if (ref !== null) ref.current = null;
+      element?.remove();
       for (const slot of inst.hooks) {
         if (!slot || typeof slot !== 'object') continue;
         if (typeof slot.cleanup === 'function') {
@@ -586,14 +605,20 @@ export async function createClientEnv(options = {}) {
     ...dockSlot.options.inject(),
     ...options.props,
   };
-  const dock = react.mount(dockSlot.component, baseProps);
+  const docks = new Set();
+  function mountDock(props, composer = dom) {
+    const instance = react.mount(dockSlot.component, { ...baseProps, ...props }, composer.dockContainer);
+    docks.add(instance);
+    return instance;
+  }
+  let dock = mountDock();
   const settings = react.mount(settingsSlot.component, { ...settingsSlot.options.inject(), t });
 
   const env = {
     dom, window, document, clock, dock, settings,
     get card() { return dom.card; }, get grow() { return dom.grow; }, get editor() { return dom.editor; },
     get placeholder() { return dom.placeholder; }, get button() { return dom.button; },
-    registered, module: factoryResult, inputActions, baseProps, requests,
+    registered, module: factoryResult, inputActions, baseProps, requests, mountDock,
     slotComponent: dockSlot.component,
     t,
 
@@ -609,8 +634,9 @@ export async function createClientEnv(options = {}) {
     async remount(patch = {}) {
       const previous = { ...dock.props };
       dock.unmount();
+      docks.delete(dock);
       await settleAsync();
-      env.dock = react.mount(dockSlot.component, { ...previous, ...patch });
+      env.dock = dock = mountDock({ ...previous, ...patch });
       await settleAsync();
     },
 
@@ -642,6 +668,13 @@ export async function createClientEnv(options = {}) {
       await settleAsync();
     },
 
+    async storageChange(key, value, storage = window.localStorage) {
+      if (value === null) storage.removeItem(key);
+      else storage.setItem(key, value);
+      window._emit({ type: 'storage', key, newValue: value, storageArea: storage }, false);
+      await settleAsync();
+    },
+
     async event(type, init = {}) { const event = dom.dispatch(type, init); await settleAsync(); return event; },
 
     ghost() { return document.querySelector('[data-composer-predict="ghost"]'); },
@@ -658,7 +691,7 @@ export async function createClientEnv(options = {}) {
     },
     async unmount() { dock.unmount(); await settleAsync(); },
     async disposeAll() {
-      dock.unmount();
+      for (const instance of docks) instance.unmount();
       settings.unmount();
       if (typeof dispose === 'function') dispose();
       await settleAsync();

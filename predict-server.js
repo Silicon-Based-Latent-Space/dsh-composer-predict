@@ -10,8 +10,7 @@
  *   - the call is auxiliary: it is never appended to the session log, never
  *     counted as a user message and never executes a tool.
  *
- * The route is guarded by a random per-host capability token that is injected
- * into the authenticated index page. The host half has no runtime imports
+ * Owner pages receive a random per-host capability token. The host half has no runtime imports
  * from DSH packages: it only uses the injected `llm` and `agents` services and
  * an optional `webServer` route.
  */
@@ -94,6 +93,7 @@ export function transcriptRows(events) {
   for (const event of Array.isArray(events) ? events : []) {
     if (event === null || typeof event !== 'object') continue;
     if (event.type === 'user/message') {
+      if ((event.data?.source ?? event.data?.message?.source)?.kind === 'runtime-context') continue;
       const text = plainText(event.data?.content ?? event.data?.message?.content);
       if (text !== '') rows.push(compactRow('user', text));
     } else if (event.type === 'assistant/message') {
@@ -374,7 +374,11 @@ function sendJson(res, statusCode, payload) {
   res.end(JSON.stringify(payload));
 }
 
-async function handlePredict(ctx, token, req, res) {
+async function handlePredict(ctx, token, req, res, allowed) {
+  if (!allowed) {
+    sendJson(res, 403, { error: { code: 'forbidden', message: 'prediction requires Host owner access' } });
+    return;
+  }
   if (req.method !== 'POST') {
     res.setHeader('allow', 'POST');
     sendJson(res, 405, { error: { code: 'method-not-allowed', message: 'POST is required' } });
@@ -436,15 +440,23 @@ async function handlePredict(ctx, token, req, res) {
 export function apply(ctx) {
   const token = randomBytes(32).toString('base64url');
   ctx.inject(['webServer'], (scope) => {
+    const webServer = scope.webServer;
+    // Older single-owner Web builds have a zero-argument index collector and
+    // no Peer authorization API. Require an explicit owner on Peer-aware Hosts.
+    const legacySingleOwner = typeof webServer.authorize !== 'function'
+      && webServer.collectIndexInjections?.length === 0;
+    const isOwner = (peer) => peer === undefined ? legacySingleOwner : peer?.principal?.kind === 'owner';
     scope.effect(
-      () => scope.webServer.register({
+      () => webServer.register({
         kind: 'exact',
         path: ROUTE_PATH,
-        handler: (req, res) => handlePredict(ctx, token, req, res),
+        auth: 'required',
+        handler: (req, res, peer) => handlePredict(ctx, token, req, res, isOwner(peer)),
       }),
       'composer-predict: prediction route',
     );
-    scope.on('webserver/index-inject', (table) => {
+    scope.on('webserver/index-inject', (table, peer) => {
+      if (!isOwner(peer)) return;
       table.push({ kind: 'global', name: TOKEN_GLOBAL, value: token });
     });
   });

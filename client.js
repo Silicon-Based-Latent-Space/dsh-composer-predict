@@ -104,17 +104,31 @@ window.__ModuleLoader__.load({
       };
     }
 
-    function createPreferences() {
-      const stored = readFlag(PREF_KEY);
-      const atom = createAtom(stored !== '0');
+    function createPreferences(onDisable) {
+      const atom = createAtom(readFlag(PREF_KEY) !== '0');
+      const update = (enabled) => {
+        if (!enabled && atom.get()) onDisable();
+        atom.set(enabled);
+      };
+      const onStorage = (event) => {
+        if (event.key !== PREF_KEY && event.key !== null) return;
+        try {
+          if (event.storageArea !== window.localStorage) return;
+        } catch {
+          return;
+        }
+        update(readFlag(PREF_KEY) !== '0');
+      };
+      window.addEventListener('storage', onStorage);
       return {
         get: atom.get,
         subscribe: atom.subscribe,
         set(value) {
           const on = value === true;
           try { window.localStorage.setItem(PREF_KEY, on ? '1' : '0'); } catch { /* memory only */ }
-          atom.set(on);
+          update(on);
         },
+        dispose: () => window.removeEventListener('storage', onStorage),
       };
     }
 
@@ -123,65 +137,62 @@ window.__ModuleLoader__.load({
     });
 
     /**
-     * Prediction store: one visible state plus an in-memory LRU of ready
-     * suggestions per session. Only completed suggestions are cached.
+     * Each mounted session has its own request state. Completed suggestions
+     * can outlive the composer in a shared, in-memory LRU.
      */
     function createPredictionStore() {
-      const atom = createAtom(IDLE);
+      const changes = createAtom(0);
       const ready = new Map(); // sessionId -> ready snapshot, Map order = LRU
-      let inFlight = null; // { sessionId, controller }
+      const pending = new Map(); // sessionId -> loading or error snapshot
+      const publish = () => changes.set(changes.get() + 1);
+      const isCurrent = (sessionId, controller) => pending.get(sessionId)?.controller === controller;
 
-      const abort = () => {
-        if (inFlight === null) return;
-        const { controller } = inFlight;
-        inFlight = null;
-        controller.abort();
+      const clearPending = (sessionId) => {
+        const entry = pending.get(sessionId);
+        if (entry === undefined) return false;
+        pending.delete(sessionId);
+        entry.controller?.abort();
+        return true;
       };
 
       return {
-        get: atom.get,
-        subscribe: atom.subscribe,
-        abort,
+        get: (sessionId) => pending.get(sessionId) ?? ready.get(sessionId) ?? IDLE,
+        subscribe: changes.subscribe,
+        abort(sessionId) {
+          if (clearPending(sessionId)) publish();
+        },
 
-        /** Show the cached suggestion for a session (or nothing). */
+        /** Refresh the recency of a suggestion when its session is opened. */
         focus(sessionId) {
-          abort();
-          const cached = sessionId === null || sessionId === undefined ? undefined : ready.get(sessionId);
-          atom.set(cached ?? IDLE);
+          const cached = ready.get(sessionId);
+          if (cached === undefined) return;
+          ready.delete(sessionId);
+          ready.set(sessionId, cached);
         },
 
-        isCurrent(sessionId, controller) {
-          return inFlight !== null
-            && inFlight.controller === controller
-            && inFlight.sessionId === sessionId;
-        },
+        isCurrent,
 
         start(sessionId, controller) {
-          abort();
+          clearPending(sessionId);
           ready.delete(sessionId);
-          inFlight = { sessionId, controller };
-          atom.set({ sessionId, status: 'loading', text: '', error: null, raw: null });
+          pending.set(sessionId, { ...IDLE, sessionId, status: 'loading', controller });
+          publish();
         },
 
         settle(sessionId, controller, suggestion, raw) {
-          if (inFlight === null || inFlight.controller !== controller || controller.signal.aborted) return;
-          inFlight = null;
-          const text = typeof suggestion === 'string' ? suggestion.trim() : '';
-          if (text === '') { atom.set(IDLE); return; }
-          const entry = { sessionId, status: 'ready', text, error: null, raw: raw ?? null };
-          ready.delete(sessionId);
-          ready.set(sessionId, entry);
-          while (ready.size > MAX_CACHED_SESSIONS) {
-            const oldest = ready.keys().next().value;
-            ready.delete(oldest);
+          if (!isCurrent(sessionId, controller) || controller.signal.aborted) return;
+          pending.delete(sessionId);
+          if (suggestion !== '') {
+            ready.set(sessionId, { ...IDLE, sessionId, status: 'ready', text: suggestion, raw: raw ?? null });
+            if (ready.size > MAX_CACHED_SESSIONS) ready.delete(ready.keys().next().value);
           }
-          atom.set(entry);
+          publish();
         },
 
-        fail(sessionId, controller, message, raw) {
-          if (inFlight === null || inFlight.controller !== controller || controller.signal.aborted) return;
-          inFlight = null;
-          atom.set({ sessionId: null, status: 'idle', text: '', error: message, raw: raw ?? null });
+        fail(sessionId, controller, message) {
+          if (!isCurrent(sessionId, controller) || controller.signal.aborted) return;
+          pending.set(sessionId, { ...IDLE, sessionId, error: message });
+          publish();
         },
 
         /**
@@ -190,15 +201,14 @@ window.__ModuleLoader__.load({
          */
         discard(sessionId) {
           if (sessionId === undefined) {
+            const changed = ready.size > 0 || pending.size > 0;
             ready.clear();
-            abort();
-            atom.set(IDLE);
+            for (const id of pending.keys()) clearPending(id);
+            if (changed) publish();
             return;
           }
-          ready.delete(sessionId);
-          if (inFlight !== null && inFlight.sessionId === sessionId) abort();
-          const current = atom.get();
-          if (current.sessionId === sessionId) atom.set(IDLE);
+          const removed = ready.delete(sessionId);
+          if (clearPending(sessionId) || removed) publish();
         },
       };
     }
@@ -215,7 +225,7 @@ window.__ModuleLoader__.load({
      * min-height so wrapped text stays visible, hides the native placeholder
      * while shown, and restores every borrowed style when detached.
      */
-    function createGhostOverlay() {
+    function createGhostOverlay(findEditor) {
       let host = null;
       let textBox = null;
       let textNode = null;
@@ -228,8 +238,6 @@ window.__ModuleLoader__.load({
       let baseMinHeight = 0;
       let savedPosition = '';
       let repositioned = false;
-
-      const findEditor = () => document.querySelector('[data-composer-input]');
 
       const ensureRule = () => {
         if (document.getElementById(STYLE_ID) !== null) return;
@@ -360,7 +368,7 @@ window.__ModuleLoader__.load({
         reflow();
       };
 
-      return { attach, sync, detach, isShown: () => host !== null && host.isConnected };
+      return { sync, detach, isShown: () => host !== null && host.isConnected && findEditor() === input };
     }
 
     /* ---------------------------------------------------------------------- */
@@ -370,7 +378,8 @@ window.__ModuleLoader__.load({
     function PredictionDock(props) {
       const { session, input, inputActions, predict, prediction, preferences, t, sessionId } = props;
       const enabled = React.useSyncExternalStore(preferences.subscribe, preferences.get);
-      const state = React.useSyncExternalStore(prediction.subscribe, prediction.get);
+      const getSnapshot = React.useCallback(() => prediction.get(sessionId), [prediction, sessionId]);
+      const state = React.useSyncExternalStore(prediction.subscribe, getSnapshot);
 
       const running = session !== undefined && session !== null && session.running === true;
       const draft = input !== undefined && input !== null && typeof input.draft === 'string' ? input.draft : '';
@@ -378,21 +387,23 @@ window.__ModuleLoader__.load({
 
       const previous = React.useRef({ sessionId, running });
       const timer = React.useRef(null);
-      const composing = React.useRef(false);
+      const composing = React.useRef(null);
       const latest = React.useRef(null);
-      latest.current = { sessionId, running, enabled, draftEmpty };
+      latest.current = { sessionId, running, draftEmpty };
+      const anchor = React.useRef(null);
+      const findSeat = React.useCallback(() => anchor.current?.closest('[data-composer-seat]') ?? null, []);
+      const findCard = React.useCallback(() => findSeat()?.querySelector('[data-composer-card]') ?? null, [findSeat]);
+      const findEditor = React.useCallback(() => findCard()?.querySelector('[data-composer-input]') ?? null, [findCard]);
       const overlayRef = React.useRef(null);
-      if (overlayRef.current === null) overlayRef.current = createGhostOverlay();
+      if (overlayRef.current === null) overlayRef.current = createGhostOverlay(findEditor);
       const overlay = overlayRef.current;
 
-      const findEditor = () => document.querySelector('[data-composer-input]');
-      const inEditor = (target) => {
+      const inEditor = React.useCallback((target) => {
         const root = findEditor();
         return root !== null && target !== null && target !== undefined && (target === root || root.contains(target));
-      };
+      }, [findEditor]);
       // The draft prop can trail the browser input event by a render.
-      const editorBlank = () => {
-        const root = findEditor();
+      const editorBlank = (root) => {
         return root !== null && (root.textContent ?? '').replace(/[\r\n\u200b]/g, '') === '';
       };
 
@@ -401,12 +412,12 @@ window.__ModuleLoader__.load({
           clearTimeout(timer.current);
           timer.current = null;
         }
-        prediction.abort();
-      }, [prediction]);
+        prediction.abort(sessionId);
+      }, [prediction, sessionId]);
 
       const dismiss = React.useCallback(() => {
         halt();
-        prediction.discard(sessionId);
+        if (sessionId != null) prediction.discard(sessionId);
         overlay.detach();
       }, [halt, prediction, sessionId, overlay]);
 
@@ -425,23 +436,25 @@ window.__ModuleLoader__.load({
         const prior = previous.current;
         previous.current = { sessionId, running };
         const switched = prior.sessionId !== sessionId;
-        if (switched) composing.current = false;
-        if (running || !enabled || !draftEmpty) {
+        if (switched) composing.current = null;
+        if (!enabled) {
           halt();
-          // Turning predictions off forgets every cached session; a busy turn
-          // or an existing draft only invalidates the current session.
-          prediction.discard(enabled ? sessionId : undefined);
+          return;
+        }
+        if (running || !draftEmpty) {
+          dismiss();
           return;
         }
         if (switched) return;
-        if (!prior.running || !sessionId || composing.current) return;
+        if (!prior.running || !sessionId || composing.current !== null && composing.current === findEditor()) return;
 
         // Let the transcript settle for a beat before asking the host.
         timer.current = setTimeout(() => {
           timer.current = null;
           const now = latest.current;
-          if (now.sessionId !== sessionId || now.running || !now.enabled || !now.draftEmpty
-            || composing.current || !editorBlank()) return;
+          const editor = findEditor();
+          if (now.sessionId !== sessionId || now.running || !preferences.get() || !now.draftEmpty
+            || editor === composing.current || !editorBlank(editor)) return;
           if (debugEnabled()) {
             try { console.info('[composer-predict] turn finished, predicting', sessionId); } catch { /* no console */ }
           }
@@ -474,7 +487,7 @@ window.__ModuleLoader__.load({
             })
             .finally(() => clearTimeout(deadline));
         }, SETTLE_MS);
-      }, [sessionId, running, enabled, draftEmpty, predict, prediction, halt]);
+      }, [sessionId, running, enabled, draftEmpty, predict, prediction, preferences, halt, dismiss, findEditor]);
 
       const active = enabled
         && !running
@@ -491,13 +504,10 @@ window.__ModuleLoader__.load({
           return;
         }
         const hint = t('prediction.pressTabToAccept');
-        overlay.attach(state.text, hint);
-
         let frame = null;
         let observed = null;
         const resizeObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(schedule) : null;
-        const observeEditor = () => {
-          const target = findEditor();
+        const observeEditor = (target) => {
           if (target === observed) return;
           resizeObserver?.disconnect();
           observed = target;
@@ -506,21 +516,28 @@ window.__ModuleLoader__.load({
             if (target.parentElement) resizeObserver?.observe(target.parentElement);
           }
         };
+        const sync = () => {
+          const editor = findEditor();
+          observeEditor(editor);
+          if (editor === null) {
+            overlay.detach();
+          } else if (!editorBlank(editor) || editor === composing.current) {
+            dismiss();
+          } else {
+            overlay.sync(state.text, hint);
+          }
+        };
         function schedule() {
           if (frame !== null) return;
           frame = window.requestAnimationFrame(() => {
             frame = null;
-            if (!editorBlank() || composing.current) {
-              dismiss();
-              return;
-            }
-            overlay.sync(state.text, hint);
-            observeEditor();
+            sync();
           });
         }
-        observeEditor();
+        sync();
+        const seat = findSeat();
         const mutationObserver = typeof MutationObserver === 'function' ? new MutationObserver(schedule) : null;
-        mutationObserver?.observe(document.body, { childList: true, subtree: true, characterData: true });
+        if (seat !== null) mutationObserver?.observe(seat, { childList: true, subtree: true, characterData: true });
         window.addEventListener('resize', schedule);
         return () => {
           mutationObserver?.disconnect();
@@ -529,23 +546,25 @@ window.__ModuleLoader__.load({
           if (frame !== null) window.cancelAnimationFrame(frame);
           overlay.detach();
         };
-      }, [active, state.text, t, overlay, dismiss]);
+      }, [active, state.text, t, overlay, dismiss, findEditor, findSeat]);
 
       // Editing and keyboard capture, scoped to the composer.
       React.useEffect(() => {
         const onEdit = (event) => {
           if (!inEditor(event.target)) return;
-          if (event.type === 'compositionstart') composing.current = true;
+          if (event.type === 'compositionstart') composing.current = findEditor();
           dismiss();
         };
-        const onCompositionEnd = () => { composing.current = false; };
+        const onCompositionEnd = (event) => {
+          if (inEditor(event.target)) composing.current = null;
+        };
         const onSubmit = (event) => {
-          const card = document.querySelector('[data-composer-card]');
-          if (card !== null && (card.contains(event.target) || event.target?.contains?.(card))) dismiss();
+          const card = findCard();
+          if (card !== null && (card.contains(event.target) || card.closest('form') === event.target)) dismiss();
         };
         const onKeyDown = (event) => {
-          if (!inEditor(document.activeElement) || event.defaultPrevented
-            || composing.current || event.isComposing || event.keyCode === 229) return;
+          if (!inEditor(document.activeElement) || !inEditor(event.target) || event.defaultPrevented
+            || findEditor() === composing.current || event.isComposing || event.keyCode === 229) return;
           if (event.key === 'Escape' || event.key === 'Enter') {
             if (event.key === 'Escape' && active) {
               event.preventDefault();
@@ -554,7 +573,7 @@ window.__ModuleLoader__.load({
             dismiss();
             return;
           }
-          if (!active || !overlay.isShown() || !editorBlank()) return;
+          if (!active || !overlay.isShown() || !editorBlank(findEditor())) return;
           if (event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
           if (inputActions?.insertText?.(state.text, inputActions.captureInsertion?.())) {
             event.preventDefault();
@@ -574,10 +593,11 @@ window.__ModuleLoader__.load({
           window.removeEventListener('submit', onSubmit, true);
           window.removeEventListener('keydown', onKeyDown, true);
         };
-      }, [active, state.text, inputActions, overlay, dismiss]);
+      }, [active, state.text, inputActions, overlay, dismiss, findCard, findEditor, inEditor]);
 
+      let announcement = null;
       if (debugEnabled()) {
-        return h('div', {
+        announcement = h('div', {
           'data-composer-predict': 'debug',
           style: {
             position: 'fixed',
@@ -594,16 +614,17 @@ window.__ModuleLoader__.load({
             maxWidth: '80vw',
           },
         }, `running=${String(running)} status=${state.status} error=${state.error ?? ''} text=${JSON.stringify(state.text)} draft=${JSON.stringify(draft)} sessionId=${sessionId}`);
+      } else if (active) {
+        announcement = h('span', {
+          role: 'status',
+          'aria-live': 'polite',
+          style: {
+            position: 'absolute', width: '1px', height: '1px', overflow: 'hidden',
+            clipPath: 'inset(50%)', whiteSpace: 'nowrap',
+          },
+        }, `${state.text} — ${t('prediction.pressTabToAccept')}`);
       }
-      if (!active) return null;
-      return h('span', {
-        role: 'status',
-        'aria-live': 'polite',
-        style: {
-          position: 'absolute', width: '1px', height: '1px', overflow: 'hidden',
-          clipPath: 'inset(50%)', whiteSpace: 'nowrap',
-        },
-      }, `${state.text} — ${t('prediction.pressTabToAccept')}`);
+      return h('span', { ref: anchor, style: { display: 'contents' } }, announcement);
     }
 
     /* ---------------------------------------------------------------------- */
@@ -611,13 +632,9 @@ window.__ModuleLoader__.load({
     /* ---------------------------------------------------------------------- */
 
     function PredictionSettings(props) {
-      const { preferences, prediction, t } = props;
+      const { preferences, t } = props;
       const enabled = React.useSyncExternalStore(preferences.subscribe, preferences.get);
-      const toggle = () => {
-        // Switching off forgets every session's cached suggestion right away.
-        if (enabled) prediction.discard();
-        preferences.set(!enabled);
-      };
+      const toggle = () => preferences.set(!enabled);
       return h('div', {
         'data-composer-predict': 'settings-row',
         style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '24px', padding: '14px 0' },
@@ -660,7 +677,7 @@ window.__ModuleLoader__.load({
       ctx.effect(() => ctx.locale.register(NS, { en, zh }), 'composer-predict: dictionaries');
 
       const prediction = createPredictionStore();
-      const preferences = createPreferences();
+      const preferences = createPreferences(() => prediction.discard());
       const predict = (payload, signal) => requestPrediction(payload, signal);
 
       ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
@@ -676,10 +693,11 @@ window.__ModuleLoader__.load({
         id: 'composer-predict',
         order: 21,
         locale: NS,
-        inject: () => ({ preferences, prediction }),
+        inject: () => ({ preferences }),
       }, PredictionSettings));
 
       return () => {
+        preferences.dispose();
         prediction.discard();
         document.getElementById(STYLE_ID)?.remove();
       };

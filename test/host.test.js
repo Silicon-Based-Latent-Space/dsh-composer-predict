@@ -11,6 +11,7 @@ const user = (text) => ({ type: 'user/message', data: { content: [{ type: 'text'
 const assistant = (text) => ({ type: 'assistant/message', data: { message: { content: [{ type: 'text', text }] } } });
 const ROUTE = { provider: 'test-provider', model: 'test-model' };
 const DEFAULT_EVENTS = [user('帮我实现登录功能'), assistant('登录功能已经完成。')];
+const OWNER = { principal: { kind: 'owner' } };
 
 async function drainRequest() {
   await new Promise((resolve) => setImmediate(resolve));
@@ -19,6 +20,8 @@ async function drainRequest() {
 
 function createHost(options = {}) {
   const calls = [];
+  const lookedUp = [];
+  const defaultPeer = options.legacy ? undefined : OWNER;
   const session = {
     id: 'session-1',
     snapshotEvents: () => (Object.hasOwn(options, 'events') ? options.events : DEFAULT_EVENTS),
@@ -26,10 +29,14 @@ function createHost(options = {}) {
   };
   let handler;
   let token;
+  let injectIndex;
   let routeRegistration;
   const cleanups = [];
   const ctx = {
-    agents: { get: (id) => (id === 'session-1' && !options.sessionMissing ? { session } : undefined) },
+    agents: { get: (id) => {
+      lookedUp.push(id);
+      return id === 'session-1' && !options.sessionMissing ? { session } : undefined;
+    } },
     get: (service) => (service === 'agentDefaultModel' ? { currentSelection: () => options.defaultRoute } : undefined),
     llm: {
       stream: (args) => {
@@ -51,14 +58,20 @@ function createHost(options = {}) {
         },
         on(event, callback) {
           assert.equal(event, 'webserver/index-inject');
-          const table = [];
-          callback(table);
+          injectIndex = callback;
+          const table = indexFor(defaultPeer);
           assert.equal(table.length, 1);
           assert.equal(table[0].kind, 'global');
           assert.equal(table[0].name, TOKEN_GLOBAL);
           token = table[0].value;
         },
         webServer: {
+          ...(options.legacy ? {
+            collectIndexInjections() {},
+          } : {
+            authorize() {},
+            collectIndexInjections(peer) {},
+          }),
           register(registration) {
             routeRegistration = registration;
             handler = registration.handler;
@@ -72,7 +85,15 @@ function createHost(options = {}) {
   if (!options.noWebServer) apply(ctx);
   else ctx.inject = () => { throw new Error('should not inject when disabled'); };
 
-  function begin({ method = 'POST', auth = token, headers = {} } = {}) {
+  function indexFor(peer) {
+    const table = [];
+    injectIndex(table, peer);
+    return table;
+  }
+
+  function begin(options = {}) {
+    const { method = 'POST', auth = token, headers = {} } = options;
+    const peer = Object.hasOwn(options, 'peer') ? options.peer : defaultPeer;
     const req = new PassThrough();
     req.method = method;
     req.headers = { [TOKEN_HEADER]: auth, ...headers };
@@ -84,7 +105,7 @@ function createHost(options = {}) {
       res.writableEnded = true;
       res.body = JSON.parse(text);
     };
-    const done = handler(req, res);
+    const done = handler(req, res, peer);
     return { req, res, done };
   }
 
@@ -95,7 +116,7 @@ function createHost(options = {}) {
     return pending.res;
   }
 
-  return { request, begin, calls, session, cleanups, getToken: () => token, getHandler: () => handler, getRegistration: () => routeRegistration, getOptions: () => options };
+  return { request, begin, calls, lookedUp, indexFor, session, cleanups, getToken: () => token, getHandler: () => handler, getRegistration: () => routeRegistration, getOptions: () => options };
 }
 
 /* ------------------------------ activation ------------------------------- */
@@ -107,10 +128,35 @@ test('activation registers one exact route and publishes a fresh capability toke
   const registration = host.getRegistration();
   assert.equal(registration.kind, 'exact');
   assert.equal(registration.path, ROUTE_PATH);
+  assert.equal(registration.auth, 'required');
   assert.match(host.getToken(), /^[A-Za-z0-9_-]{43}$/);
 
   const second = createHost();
   assert.notEqual(second.getToken(), host.getToken(), 'each host start gets its own token');
+});
+
+test('Peer-aware hosts inject tokens and run predictions only for the owner', async () => {
+  const host = createHost();
+  for (const peer of [{ principal: { kind: 'restricted' } }, {}, undefined]) {
+    assert.deepEqual(host.indexFor(peer), []);
+    const denied = await host.request({ sessionId: 'session-1' }, { peer });
+    assert.equal(denied.statusCode, 403);
+    assert.equal(denied.body.error.code, 'forbidden');
+  }
+  assert.deepEqual(host.lookedUp, []);
+  assert.deepEqual(host.calls, []);
+
+  assert.equal(host.indexFor(OWNER)[0].value, host.getToken());
+  assert.equal((await host.request()).statusCode, 200);
+  assert.equal(host.calls.length, 1);
+});
+
+test('legacy single-owner hosts authorize their peerless carrier with the token', async () => {
+  const host = createHost({ legacy: true });
+  assert.equal(host.indexFor(undefined)[0].value, host.getToken());
+  assert.equal((await host.request()).statusCode, 200);
+  assert.equal((await host.request(undefined, { auth: 'wrong' })).statusCode, 401);
+  assert.equal(host.calls.length, 1);
 });
 
 test('profiles without a web server leave the plugin dormant', () => {
@@ -217,6 +263,24 @@ test('calls the llm with the session model, bounded tokens, conversation prompt,
   assert.match(call.messages[0].content[0].text, /登录功能已经完成/);
   assert.equal(response.body.debug.finishKind, 'stop');
   assert.deepEqual(response.body.debug.route, ROUTE);
+});
+
+test('runtime context never enters the model prompt or displaces the latest user message', async () => {
+  const events = [
+    user('真实用户的问题'),
+    { type: 'user/message', data: { content: 'runtime snapshot', source: { kind: 'runtime-context' } } },
+    { type: 'user/message', data: { message: { content: 'runtime clear', source: { kind: 'runtime-context' } } } },
+    ...Array.from({ length: 19 }, () => assistant('a'.repeat(2000))),
+  ];
+  const host = createHost({ events });
+  assert.equal((await host.request()).statusCode, 200);
+  const prompt = host.calls[0].messages[0].content[0].text;
+  assert.match(prompt, /真实用户的问题/);
+  assert.doesNotMatch(prompt, /runtime snapshot|runtime clear/);
+
+  const contextOnly = createHost({ events: events.slice(1, 3) });
+  assert.equal((await contextOnly.request()).body.reason, 'empty-thread');
+  assert.deepEqual(contextOnly.calls, []);
 });
 
 test('route precedence: session header, then latest valid request/header event, then default model', async () => {

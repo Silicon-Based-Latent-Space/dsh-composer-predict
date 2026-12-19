@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createClientEnv, TEST_KEYS } from './support/client-env.js';
+import { createClientEnv, findNode, TEST_KEYS } from './support/client-env.js';
+
+function debugText(env) {
+  return findNode(env.dock.tree, (node) => node.props?.['data-composer-predict'] === 'debug')?.props.children;
+}
 
 async function setup(t, options) {
   const env = await createClientEnv(options);
@@ -135,6 +139,28 @@ test('disabling predictions clears a visible ghost and cached suggestions in ina
   assert.equal(env.ghost(), null);
 });
 
+test('disabling in another tab cancels requests and clears cached suggestions in this tab', async (t) => {
+  const env = await setup(t);
+  await ready(env);
+  await env.update({ sessionId: 'session-b' });
+  await env.finishTurn();
+  await env.advance(350);
+  await env.storageChange('unrelated-preference', '0');
+  assert.equal(env.requests[1].aborted, false);
+
+  await env.storageChange(TEST_KEYS.PREF_KEY, '0');
+  assert.equal(env.switchRow().props['aria-checked'], false);
+  assert.equal(env.requests[1].aborted, true);
+  await env.resolve(1, { suggestion: '另一页停用后迟到的建议' });
+  assert.equal(env.ghost(), null);
+
+  await env.storageChange(TEST_KEYS.PREF_KEY, '1');
+  assert.equal(env.switchRow().props['aria-checked'], true);
+  await env.update({ sessionId: 'session-a' });
+  assert.equal(env.ghost(), null);
+  assert.equal(env.requests.length, 2);
+});
+
 test('empty, SKIP, or failed predictions render no ghost', async (t) => {
   for (const outcome of [{ suggestion: null, reason: 'skipped' }, { suggestion: '   ' }, {}]) {
     const env = await setup(t);
@@ -171,10 +197,8 @@ test('HTTP errors surface in state and leave no ghost', async (t) => {
   env.requests[0].respond(503, { error: { code: 'prediction-failed', message: 'provider overloaded' } });
   await env.flush();
   assert.equal(env.ghost(), null);
-  assert.equal(env.dock.tree?.props?.['data-composer-predict'], 'debug');
-  const debugText = env.dock.tree.props.children;
-  assert.match(debugText, /error=provider overloaded/);
-  assert.match(debugText, /status=idle/);
+  assert.match(debugText(env), /error=provider overloaded/);
+  assert.match(debugText(env), /status=idle/);
 });
 
 test('switching sessions hides the ghost and restores each cached suggestion without re-requesting', async (t) => {
@@ -256,6 +280,38 @@ test('Tab inserts the suggestion through the editor input action and never sends
   await env.update({ sessionId: 'session-a', input: { draft: '' } });
   assert.equal(env.ghost(), null);
   assert.equal(env.requests.length, 1);
+});
+
+test('two mounted composers keep requests, suggestions and editing events scoped to their session', async (t) => {
+  const env = await setup(t);
+  const other = env.dom.createComposer();
+  // The first editor in document order belongs to the other session.
+  env.document.body.appendChild(env.dom.seat);
+  const inserted = [];
+  const otherDock = env.mountDock({
+    sessionId: 'session-b',
+    inputActions: { insertText(text) { inserted.push(text); return true; } },
+  }, other);
+  await env.finishTurn();
+  otherDock.render({ session: { running: true } });
+  otherDock.render({ session: { running: false } });
+  await env.advance(350);
+
+  assert.deepEqual(env.requests.map(({ init }) => JSON.parse(init.body).sessionId), ['session-a', 'session-b']);
+  assert.equal(env.requests[0].aborted, false);
+  await env.resolve(0, { suggestion: '会话 A 的建议' });
+  await env.resolve(1, { suggestion: '会话 B 的建议' });
+  const ghost = (composer) => composer.grow.querySelector('[data-composer-predict="ghost"]');
+  assert.match(ghost(env).textContent, /会话 A 的建议/);
+  assert.match(ghost(other).textContent, /会话 B 的建议/);
+
+  await env.event('beforeinput', { target: env.editor });
+  assert.equal(ghost(env), null);
+  assert.ok(ghost(other));
+  other.editor.focus();
+  assert.equal((await env.event('keydown', { key: 'Tab' })).defaultPrevented, true);
+  assert.deepEqual(inserted, ['会话 B 的建议']);
+  assert.deepEqual(env.inputActions.inserted, []);
 });
 
 test('Tab keeps native behaviour outside the editor, with modifiers, during IME, or when insertion is rejected', async (t) => {
@@ -436,7 +492,7 @@ test('pre-existing inline editor height and container position are restored exac
   assert.equal(grow.style.position, 'absolute');
 });
 
-test('an editor remounted inside the same container re-attaches the ghost on the next frame', async (t) => {
+test('a suggestion survives a gap between editor removal and replacement', async (t) => {
   const env = await setup(t);
   await ready(env, '重挂载后继续显示');
   const { grow, placeholder, document } = env.dom;
@@ -447,6 +503,11 @@ test('an editor remounted inside the same container re-attaches the ghost on the
   replacement.setAttribute('data-composer-input', 'true');
   replacement.setAttribute('contenteditable', 'true');
   oldEditor.remove();
+  await env.flush();
+  await env.advance(20);
+  assert.equal(env.ghost(), null);
+  assert.equal(placeholder.hasAttribute('data-composer-predict-hidden'), false);
+
   grow.appendChild(replacement);
   await env.flush();
   await env.advance(20);
@@ -458,6 +519,7 @@ test('an editor remounted inside the same container re-attaches the ghost on the
   assert.ok(placeholder.hasAttribute('data-composer-predict-hidden'));
   assert.equal(oldEditor.style.minHeight, '', 'detached editor gets its own style back');
   assert.equal(replacement.style.minHeight, '38px', 'replacement editor is measured again');
+  assert.equal(env.requests.length, 1);
 
   document.activeElement = replacement;
   const event = await env.event('keydown', { key: 'Tab' });
@@ -490,9 +552,13 @@ test('settings switch reflects and persists the preference', async (t) => {
   assert.equal(disabled.window.localStorage.getItem(TEST_KEYS.PREF_KEY), '1');
 });
 
-test('the per-session cache is bounded to 100 ready suggestions', async (t) => {
+test('the cache keeps the 100 most recently used suggestions', async (t) => {
   const env = await setup(t);
   for (let i = 0; i < 101; i += 1) {
+    if (i === 100) {
+      await env.update({ sessionId: 's-0' });
+      assert.match(env.ghostText(), /建议 0/);
+    }
     await env.update({ sessionId: `s-${i}`, session: { running: false }, input: { draft: '' } });
     await env.finishTurn();
     await env.advance(350);
@@ -501,9 +567,9 @@ test('the per-session cache is bounded to 100 ready suggestions', async (t) => {
     assert.ok(env.ghostText()?.includes(`建议 ${i}`));
   }
   await env.update({ sessionId: 's-0' });
-  assert.equal(env.ghost(), null, 'the oldest suggestion was evicted');
+  assert.match(env.ghostText(), /建议 0/, 'recently visited suggestion stays cached');
   await env.update({ sessionId: 's-1' });
-  assert.match(env.ghostText(), /建议 1/);
+  assert.equal(env.ghost(), null, 'least recently visited suggestion was evicted');
   await env.update({ sessionId: 's-100' });
   assert.match(env.ghostText(), /建议 100/);
   assert.equal(env.requests.length, 101);
@@ -512,8 +578,7 @@ test('the per-session cache is bounded to 100 ready suggestions', async (t) => {
 test('debug overlay reports state without replacing the ghost', async (t) => {
   const env = await setup(t, { debug: true });
   await ready(env, '调试建议');
-  assert.equal(env.dock.tree?.props?.['data-composer-predict'], 'debug');
-  const text = env.dock.tree.props.children;
+  const text = debugText(env);
   assert.match(text, /running=false/);
   assert.match(text, /status=ready/);
   assert.match(text, /text="调试建议"/);
