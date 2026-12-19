@@ -16,7 +16,7 @@
 
 ## 安装
 
-1. 从 [Releases](https://github.com/HanaAyane/dsh-composer-predict/releases/latest) 下载 `.tgz` 安装包，或在仓库根目录执行 `npm run pack:plugin`（输出到 `dist/`）。
+1. 从 [Releases](https://github.com/Silicon-Based-Latent-Space/dsh-composer-predict/releases/latest) 下载 `.tgz` 安装包，或在仓库根目录执行 `npm run pack:plugin`（输出到 `dist/`）。
 2. 在 DSH 左侧 **插件 → 添加插件** 中填入安装包的完整路径。
 3. 安装并启用插件，然后重启 DSH。
 

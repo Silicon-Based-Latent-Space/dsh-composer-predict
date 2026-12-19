@@ -7,11 +7,11 @@
   "type": "module",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/HanaAyane/dsh-composer-predict.git"
+    "url": "git+https://github.com/Silicon-Based-Latent-Space/dsh-composer-predict.git"
   },
-  "homepage": "https://github.com/HanaAyane/dsh-composer-predict#readme",
+  "homepage": "https://github.com/Silicon-Based-Latent-Space/dsh-composer-predict#readme",
   "bugs": {
-    "url": "https://github.com/HanaAyane/dsh-composer-predict/issues"
+    "url": "https://github.com/Silicon-Based-Latent-Space/dsh-composer-predict/issues"
   },
   "engines": {
     "node": ">=22"
