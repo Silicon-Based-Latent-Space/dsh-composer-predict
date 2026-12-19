@@ -227,6 +227,13 @@ function timeoutError() {
   return httpError(504, 'prediction timed out');
 }
 
+function predictionControls(controls, { reasoning }) {
+  if (!reasoning || ['off', 'none', 'minimal'].includes(reasoning.defaultEffort)) return controls;
+  const low = reasoning.efforts.find(({ id }) => id === 'low');
+  const effort = low ?? reasoning.efforts.find(({ id }) => id === 'minimal');
+  return effort === undefined ? controls : { ...controls, reasoningEffort: effort.id };
+}
+
 async function predict(ctx, sessionId, signal) {
   signal.throwIfAborted();
 
@@ -258,19 +265,22 @@ async function predict(ctx, sessionId, signal) {
     'Write the single next message the user would send. Output only that message, or SKIP.',
   ].join('\n');
 
-  const collector = createTextCollector();
-  let finish;
-  let usage;
-  const stream = ctx.llm.stream({
-    provider: route.provider,
-    model: route.model,
+  const config = { ...route, maxTokens: LIMITS.outputTokens };
+  // Bind the advertised efforts and the dispatch to the same adapter.
+  const prepared = await ctx.llm.prepareCall?.(config, signal, predictionControls);
+  signal.throwIfAborted();
+  const options = {
+    ...(prepared?.config ?? config),
     system: SYSTEM_PROMPT,
-    maxTokens: LIMITS.outputTokens,
     messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
     sessionId: session.id ?? sessionId,
     signal,
-  });
+  };
+  const stream = prepared === undefined ? ctx.llm.stream(options) : prepared.stream(options);
 
+  const collector = createTextCollector();
+  let finish;
+  let usage;
   for await (const chunk of stream) {
     signal.throwIfAborted();
     if (chunk?.type === 'usage') usage = chunk.usage;

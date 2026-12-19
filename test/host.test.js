@@ -21,6 +21,7 @@ async function drainRequest() {
 function createHost(options = {}) {
   const calls = [];
   const lookedUp = [];
+  const preparations = [];
   const defaultPeer = options.legacy ? undefined : OWNER;
   const session = {
     id: 'session-1',
@@ -32,6 +33,14 @@ function createHost(options = {}) {
   let injectIndex;
   let routeRegistration;
   const cleanups = [];
+  function stream(args) {
+    calls.push(args);
+    if (options.stream) return options.stream(args);
+    return (async function* () {
+      yield { type: 'text-delta', text: options.text ?? '请补充登录失败时的提示。' };
+      yield { type: 'finish', reason: { kind: 'stop' } };
+    })();
+  }
   const ctx = {
     agents: { get: (id) => {
       lookedUp.push(id);
@@ -39,14 +48,19 @@ function createHost(options = {}) {
     } },
     get: (service) => (service === 'agentDefaultModel' ? { currentSelection: () => options.defaultRoute } : undefined),
     llm: {
-      stream: (args) => {
-        calls.push(args);
-        if (options.stream) return options.stream(args);
-        return (async function* () {
-          yield { type: 'text-delta', text: options.text ?? '请补充登录失败时的提示。' };
-          yield { type: 'finish', reason: { kind: 'stop' } };
-        })();
-      },
+      stream,
+      ...(options.modelInfo === undefined ? {} : {
+        async prepareCall({ provider, model, ...controls }, signal, configure) {
+          const modelInfo = options.modelInfo;
+          const selected = configure(controls, modelInfo);
+          preparations.push({ provider, model, signal, selected });
+          const config = { provider, model, ...selected };
+          if (config.reasoningEffort === undefined && modelInfo.reasoning?.defaultEffort !== undefined) {
+            config.reasoningEffort = modelInfo.reasoning.defaultEffort;
+          }
+          return { config, stream };
+        },
+      }),
     },
     inject: (services, activate) => {
       assert.deepEqual(services, ['webServer']);
@@ -116,7 +130,7 @@ function createHost(options = {}) {
     return pending.res;
   }
 
-  return { request, begin, calls, lookedUp, indexFor, session, cleanups, getToken: () => token, getHandler: () => handler, getRegistration: () => routeRegistration, getOptions: () => options };
+  return { request, begin, calls, preparations, lookedUp, indexFor, session, cleanups, getToken: () => token, getHandler: () => handler, getRegistration: () => routeRegistration, getOptions: () => options };
 }
 
 /* ------------------------------ activation ------------------------------- */
@@ -252,6 +266,7 @@ test('calls the llm with the session model, bounded tokens, conversation prompt,
   assert.equal(call.provider, ROUTE.provider);
   assert.equal(call.model, ROUTE.model);
   assert.equal(call.maxTokens, LIMITS.outputTokens);
+  assert.equal(Object.hasOwn(call, 'reasoningEffort'), false, 'older hosts can use their adapter defaults');
   assert.equal(call.sessionId, 'session-1');
   assert.ok(call.signal instanceof AbortSignal);
   assert.match(call.system, /Predict the single next message/i);
@@ -264,6 +279,34 @@ test('calls the llm with the session model, bounded tokens, conversation prompt,
   assert.equal(response.body.debug.finishKind, 'stop');
   assert.deepEqual(response.body.debug.route, ROUTE);
 });
+
+for (const { description, effortIds, defaultEffort, override } of [
+  { description: 'uses low even when the conversation uses high', effortIds: ['off', 'low', 'high'], defaultEffort: 'high', override: 'low' },
+  { description: 'uses minimal when low is unavailable', effortIds: ['minimal', 'medium', 'high'], defaultEffort: 'high', override: 'minimal' },
+  { description: 'keeps an adapter default of off', effortIds: ['off', 'low', 'high'], defaultEffort: 'off' },
+  { description: 'keeps an adapter default of none', effortIds: ['none', 'low', 'high'], defaultEffort: 'none' },
+  { description: 'keeps an adapter default of minimal', effortIds: ['minimal', 'low', 'high'], defaultEffort: 'minimal' },
+  { description: 'uses the adapter default when lower levels are unavailable', effortIds: ['medium', 'high'], defaultEffort: 'medium' },
+  { description: 'omits the effort for a model without reasoning controls' },
+]) {
+  test(`prediction ${description}`, async () => {
+    const modelInfo = effortIds === undefined ? {} : {
+      reasoning: { efforts: effortIds.map((id) => ({ id })), defaultEffort },
+    };
+    const host = createHost({ sessionRoute: { ...ROUTE, reasoningEffort: 'high' }, modelInfo });
+    assert.equal((await host.request()).statusCode, 200);
+    assert.equal(host.preparations.length, 1);
+    assert.equal(host.calls.length, 1);
+    const [{ provider, model, signal, selected }] = host.preparations;
+    assert.deepEqual({ provider, model }, ROUTE);
+    assert.deepEqual(selected, {
+      maxTokens: LIMITS.outputTokens,
+      ...(override === undefined ? {} : { reasoningEffort: override }),
+    });
+    assert.equal(host.calls[0].signal, signal);
+    assert.equal(host.calls[0].reasoningEffort, override ?? defaultEffort);
+  });
+}
 
 test('runtime context never enters the model prompt or displaces the latest user message', async () => {
   const events = [
