@@ -562,12 +562,8 @@ window.__ModuleLoader__.load({
           if (!inEditor(document.activeElement) || !inEditor(event.target) || event.defaultPrevented
             || findEditor() === composing.current || event.isComposing || event.keyCode === 229) return;
           const modified = event.altKey || event.ctrlKey || event.metaKey || event.shiftKey;
-          if (event.key === 'Escape' || event.key === 'Enter') {
-            if (!draftEmpty || !editorBlank(findEditor()) || (event.key === 'Enter' && modified)) return;
-            if (event.key === 'Escape' && overlay.isShown()) {
-              event.preventDefault();
-              event.stopPropagation();
-            }
+          if (event.key === 'Enter') {
+            if (!draftEmpty || !editorBlank(findEditor()) || modified) return;
             dismiss();
             return;
           }

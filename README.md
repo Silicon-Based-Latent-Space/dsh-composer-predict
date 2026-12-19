@@ -20,7 +20,7 @@
   <a href="./assets/readme/composer-preview.webp"><img src="./assets/readme/composer-preview.webp" width="100%" alt="DSH 界面中的四个步骤：预测出现、打字时隐藏、删空草稿后恢复同一条预测、按 Tab 将其填入草稿"></a>
 </p>
 
-自己打字时，预测会暂时隐藏。删空草稿后，**原来的建议会回来，无需再次请求模型**。按 **Esc** 可丢弃当前建议。
+自己打字时，预测会暂时隐藏。删空草稿后，**原来的建议会回来，无需再次请求模型**。
 
 <p align="center"><sub>DSH 界面截图，使用本地演示模型。点击可查看原图。</sub></p>
 

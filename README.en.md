@@ -20,7 +20,7 @@
   <a href="./assets/readme/composer-preview-en.webp"><img src="./assets/readme/composer-preview-en.webp" width="100%" alt="Four steps in DSH: a suggestion appears, typing hides it, clearing the draft restores it, and pressing Tab inserts it as an editable draft."></a>
 </p>
 
-Typing hides the suggestion. Clear your draft to **bring back the same suggestion without another model request**. Press **Esc** to dismiss it.
+Typing hides the suggestion. Clear your draft to **bring back the same suggestion without another model request**.
 
 <p align="center"><sub>DSH screenshots with a local demo model. Click to view the full-size image.</sub></p>
 
