@@ -1,0 +1,62 @@
+{
+  "name": "dsh-composer-predict",
+  "version": "0.1.0",
+  "description": "Next-message predictions for the DeepSeek Harness composer: after each assistant reply, a fresh model call drafts the user's likely next message as inline ghost text; Tab turns it into an editable draft.",
+  "license": "MIT",
+  "author": "HanaAyane",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/HanaAyane/dsh-composer-predict.git"
+  },
+  "homepage": "https://github.com/HanaAyane/dsh-composer-predict#readme",
+  "bugs": {
+    "url": "https://github.com/HanaAyane/dsh-composer-predict/issues"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test test/host.test.js test/client.test.js",
+    "check": "node --check predict-server.js && node --check client.js && node --test test/host.test.js test/client.test.js",
+    "pack:plugin": "node -e \"require('node:fs').mkdirSync('dist',{recursive:true})\" && npm pack --pack-destination dist"
+  },
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "plugin",
+    "composer",
+    "prediction",
+    "ghost-text",
+    "autocomplete"
+  ],
+  "exports": {
+    ".": "./predict-server.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "predict-server.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-settings"
+      ]
+    }
+  }
+}
