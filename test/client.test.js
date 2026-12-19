@@ -88,6 +88,21 @@ test('typing during the settle delay cancels the pending prediction', async (t) 
   assert.equal(env.ghost(), null);
 });
 
+test('typing cancels an in-flight prediction and clearing the draft ignores the late response', async (t) => {
+  const env = await setup(t);
+  await env.finishTurn();
+  await env.advance(350);
+  assert.equal(env.requests.length, 1);
+
+  await env.event('beforeinput', { inputType: 'insertText' });
+  assert.equal(env.requests[0].aborted, true);
+  await env.update({ input: { draft: '自己写的内容' } });
+  await env.update({ input: { draft: '' } });
+  await env.resolve(0, { suggestion: '迟到的建议' });
+  assert.equal(env.ghost(), null);
+  assert.equal(env.requests.length, 1);
+});
+
 test('a non-empty live editor suppresses prediction even before the draft prop updates', async (t) => {
   const env = await setup(t);
   await env.finishTurn();
@@ -230,14 +245,12 @@ test('ready suggestions survive unmount and remount', async (t) => {
   assert.equal(env.requests.length, 1);
 });
 
-for (const action of ['Tab', 'Escape', 'edit', 'running', 'draft', 'submit']) {
+for (const action of ['Tab', 'Escape', 'running', 'submit']) {
   test(`a suggestion invalidated by ${action} is not resurrected after navigation`, async (t) => {
     const env = await setup(t);
     await ready(env);
-    if (action === 'edit') await env.event('beforeinput', { target: env.dom.editor });
-    else if (action === 'submit') await env.event('submit', { target: env.dom.editor });
+    if (action === 'submit') await env.event('submit', { target: env.dom.editor });
     else if (action === 'running') await env.update({ session: { running: true } });
-    else if (action === 'draft') await env.update({ input: { draft: '用户的草稿' } });
     else await env.event('keydown', { key: action });
 
     await env.update({ sessionId: 'session-b', session: { running: false }, input: { draft: '' } });
@@ -248,19 +261,27 @@ for (const action of ['Tab', 'Escape', 'edit', 'running', 'draft', 'submit']) {
   });
 }
 
-test('returning to a running session or one with a draft invalidates its cached suggestion', async (t) => {
-  for (const blocking of [{ session: { running: true } }, { input: { draft: '保留我的草稿' } }]) {
-    const env = await setup(t);
-    await ready(env);
-    await env.update({ sessionId: 'session-b' });
-    await env.update({ sessionId: 'session-a', ...blocking });
-    assert.equal(env.ghost(), null);
-    await env.update({ sessionId: 'session-b', session: { running: false }, input: { draft: '' } });
-    await env.update({ sessionId: 'session-a', session: { running: false }, input: { draft: '' } });
-    assert.equal(env.ghost(), null);
-    assert.equal(env.inputActions.inserted.length, 0);
-    assert.equal(env.requests.length, 1);
-  }
+test('returning to a running session invalidates its cached suggestion', async (t) => {
+  const env = await setup(t);
+  await ready(env);
+  await env.update({ sessionId: 'session-b' });
+  await env.update({ sessionId: 'session-a', session: { running: true } });
+  assert.equal(env.ghost(), null);
+  await env.update({ sessionId: 'session-b', session: { running: false } });
+  await env.update({ sessionId: 'session-a', session: { running: false } });
+  assert.equal(env.ghost(), null);
+  assert.equal(env.requests.length, 1);
+});
+
+test('a cached suggestion remains hidden when returning to a session with a draft, then restores when cleared', async (t) => {
+  const env = await setup(t);
+  await ready(env, '返回会话后的建议');
+  await env.update({ sessionId: 'session-b' });
+  await env.update({ sessionId: 'session-a', input: { draft: '保留我的草稿' } });
+  assert.equal(env.ghost(), null);
+  await env.update({ input: { draft: '' } });
+  assert.match(env.ghostText(), /返回会话后的建议/);
+  assert.equal(env.requests.length, 1);
 });
 
 test('Tab inserts the suggestion through the editor input action and never sends', async (t) => {
@@ -348,7 +369,76 @@ test('a non-empty live editor blocks acceptance even while the draft prop still 
   assert.equal(event.defaultPrevented, false);
   assert.equal(env.inputActions.inserted.length, 0);
   await env.advance(20);
-  assert.equal(env.ghost(), null, 'the DOM change dismisses the ghost on the next frame');
+  assert.equal(env.ghost(), null, 'the DOM change hides the ghost on the next frame');
+  env.editor.textContent = '';
+  await env.flush();
+  await env.advance(20);
+  assert.match(env.ghostText(), /不应被插入/);
+  assert.equal(env.requests.length, 1);
+});
+
+test('erasing an unsent draft restores the original suggestion and Tab accepts it', async (t) => {
+  const env = await setup(t);
+  await ready(env, '同一条输入预测');
+  await env.event('beforeinput', { inputType: 'insertText' });
+  env.editor.textContent = '我另写了几句';
+  await env.event('input', { inputType: 'insertText' });
+  await env.update({ input: { draft: env.editor.textContent } });
+  assert.equal(env.ghost(), null);
+  assert.equal((await env.event('keydown', { key: 'Tab' })).defaultPrevented, false);
+  const newline = await env.event('keydown', { key: 'Enter', shiftKey: true });
+  assert.equal(newline.defaultPrevented, false);
+
+  await env.event('beforeinput', { inputType: 'deleteContentBackward' });
+  env.editor.textContent = '我';
+  await env.event('input', { inputType: 'deleteContentBackward' });
+  await env.update({ input: { draft: '我' } });
+  assert.equal(env.ghost(), null);
+  env.editor.textContent = '';
+  await env.event('input', { inputType: 'deleteContentBackward' });
+  assert.equal(env.ghost(), null, 'waits for the draft snapshot to catch up');
+  await env.update({ input: { draft: '' } });
+  assert.match(env.ghostText(), /同一条输入预测/);
+  assert.equal(env.requests.length, 1);
+
+  assert.equal((await env.event('keydown', { key: 'Tab' })).defaultPrevented, true);
+  assert.deepEqual(env.inputActions.inserted, [{ text: '同一条输入预测', capture: { token: 'capture' } }]);
+  assert.equal(env.ghost(), null);
+});
+
+test('cancelling IME composition restores the suggestion even without an editor DOM change', async (t) => {
+  const env = await setup(t);
+  await ready(env, '输入法取消后恢复');
+  await env.event('compositionstart');
+  await env.advance(20);
+  assert.equal(env.ghost(), null);
+  await env.event('compositionend');
+  await env.advance(20);
+  assert.match(env.ghostText(), /输入法取消后恢复/);
+  assert.equal(env.requests.length, 1);
+});
+
+test('submitting a draft clears its hidden suggestion before the editor empties', async (t) => {
+  const env = await setup(t);
+  await ready(env);
+  env.editor.textContent = '要发送的新消息';
+  await env.update({ input: { draft: env.editor.textContent } });
+  await env.event('submit');
+  env.editor.textContent = '';
+  await env.update({ input: { draft: '' } });
+  assert.equal(env.ghost(), null);
+  assert.equal(env.requests.length, 1);
+});
+
+test('DSH sending clears a hidden suggestion before the next turn starts', async (t) => {
+  const env = await setup(t);
+  await ready(env);
+  await env.update({ input: { draft: '从工具栏发送' } });
+  await env.update({ input: { draft: '', phase: 'sending' } });
+  assert.equal(env.ghost(), null);
+  await env.update({ input: { draft: '', phase: 'plain' } });
+  assert.equal(env.ghost(), null);
+  assert.equal(env.requests.length, 1);
 });
 
 test('Escape dismisses and consumes the key; Enter dismisses without swallowing submit', async (t) => {
@@ -368,7 +458,7 @@ test('Escape dismisses and consumes the key; Enter dismisses without swallowing 
 });
 
 for (const type of ['beforeinput', 'input', 'paste', 'drop', 'compositionstart']) {
-  test(`${type} inside the editor clears a visible ghost immediately`, async (t) => {
+  test(`${type} inside the editor hides a visible ghost immediately`, async (t) => {
     const env = await setup(t);
     await ready(env);
     await env.event(type, { target: env.dom.editor });

@@ -375,6 +375,11 @@ window.__ModuleLoader__.load({
     /* Composer dock                                                           */
     /* ---------------------------------------------------------------------- */
 
+    // The draft prop can trail the browser input event by a render.
+    function editorBlank(root) {
+      return root !== null && (root.textContent ?? '').replace(/[\r\n\u200b]/g, '') === '';
+    }
+
     function PredictionDock(props) {
       const { session, input, inputActions, predict, prediction, preferences, t, sessionId } = props;
       const enabled = React.useSyncExternalStore(preferences.subscribe, preferences.get);
@@ -384,12 +389,13 @@ window.__ModuleLoader__.load({
       const running = session !== undefined && session !== null && session.running === true;
       const draft = input !== undefined && input !== null && typeof input.draft === 'string' ? input.draft : '';
       const draftEmpty = draft === '';
+      const submitting = ['adjudicating', 'submitting', 'sending'].includes(input?.phase);
 
       const previous = React.useRef({ sessionId, running });
       const timer = React.useRef(null);
       const composing = React.useRef(null);
       const latest = React.useRef(null);
-      latest.current = { sessionId, running, draftEmpty };
+      latest.current = { sessionId, running, draftEmpty, submitting };
       const anchor = React.useRef(null);
       const findSeat = React.useCallback(() => anchor.current?.closest('[data-composer-seat]') ?? null, []);
       const findCard = React.useCallback(() => findSeat()?.querySelector('[data-composer-card]') ?? null, [findSeat]);
@@ -402,11 +408,6 @@ window.__ModuleLoader__.load({
         const root = findEditor();
         return root !== null && target !== null && target !== undefined && (target === root || root.contains(target));
       }, [findEditor]);
-      // The draft prop can trail the browser input event by a render.
-      const editorBlank = (root) => {
-        return root !== null && (root.textContent ?? '').replace(/[\r\n\u200b]/g, '') === '';
-      };
-
       const halt = React.useCallback(() => {
         if (timer.current !== null) {
           clearTimeout(timer.current);
@@ -441,8 +442,12 @@ window.__ModuleLoader__.load({
           halt();
           return;
         }
-        if (running || !draftEmpty) {
+        if (running || submitting) {
           dismiss();
+          return;
+        }
+        if (!draftEmpty) {
+          halt();
           return;
         }
         if (switched) return;
@@ -453,7 +458,7 @@ window.__ModuleLoader__.load({
           timer.current = null;
           const now = latest.current;
           const editor = findEditor();
-          if (now.sessionId !== sessionId || now.running || !preferences.get() || !now.draftEmpty
+          if (now.sessionId !== sessionId || now.running || now.submitting || !preferences.get() || !now.draftEmpty
             || editor === composing.current || !editorBlank(editor)) return;
           if (debugEnabled()) {
             try { console.info('[composer-predict] turn finished, predicting', sessionId); } catch { /* no console */ }
@@ -487,26 +492,23 @@ window.__ModuleLoader__.load({
             })
             .finally(() => clearTimeout(deadline));
         }, SETTLE_MS);
-      }, [sessionId, running, enabled, draftEmpty, predict, prediction, preferences, halt, dismiss, findEditor]);
+      }, [sessionId, running, submitting, enabled, draftEmpty, predict, prediction, preferences, halt, dismiss, findEditor]);
 
       const active = enabled
         && !running
+        && !submitting
         && draftEmpty
         && state.status === 'ready'
         && state.sessionId === sessionId
         && typeof state.text === 'string'
         && state.text !== '';
 
-      // Ghost rendering: shown only while active; re-aligned on DOM / size changes.
+      // Keep a ready suggestion while edits temporarily hide its overlay.
       React.useEffect(() => {
-        if (!active) {
-          overlay.detach();
-          return;
-        }
-        const hint = t('prediction.pressTabToAccept');
+        const hint = active ? t('prediction.pressTabToAccept') : '';
         let frame = null;
         let observed = null;
-        const resizeObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(schedule) : null;
+        const resizeObserver = active && typeof ResizeObserver === 'function' ? new ResizeObserver(schedule) : null;
         const observeEditor = (target) => {
           if (target === observed) return;
           resizeObserver?.disconnect();
@@ -519,44 +521,38 @@ window.__ModuleLoader__.load({
         const sync = () => {
           const editor = findEditor();
           observeEditor(editor);
-          if (editor === null) {
+          if (!editorBlank(editor) || editor === composing.current) {
             overlay.detach();
-          } else if (!editorBlank(editor) || editor === composing.current) {
-            dismiss();
           } else {
             overlay.sync(state.text, hint);
           }
         };
         function schedule() {
-          if (frame !== null) return;
+          if (!active || frame !== null) return;
           frame = window.requestAnimationFrame(() => {
             frame = null;
             sync();
           });
         }
-        sync();
-        const seat = findSeat();
-        const mutationObserver = typeof MutationObserver === 'function' ? new MutationObserver(schedule) : null;
-        if (seat !== null) mutationObserver?.observe(seat, { childList: true, subtree: true, characterData: true });
-        window.addEventListener('resize', schedule);
-        return () => {
-          mutationObserver?.disconnect();
-          resizeObserver?.disconnect();
-          window.removeEventListener('resize', schedule);
-          if (frame !== null) window.cancelAnimationFrame(frame);
-          overlay.detach();
-        };
-      }, [active, state.text, t, overlay, dismiss, findEditor, findSeat]);
+        const seat = active ? findSeat() : null;
+        const mutationObserver = seat !== null && typeof MutationObserver === 'function' ? new MutationObserver(schedule) : null;
+        if (active) {
+          sync();
+          mutationObserver?.observe(seat, { childList: true, subtree: true, characterData: true });
+          window.addEventListener('resize', schedule);
+        }
 
-      // Editing and keyboard capture, scoped to the composer.
-      React.useEffect(() => {
         const onEdit = (event) => {
           if (!inEditor(event.target)) return;
           if (event.type === 'compositionstart') composing.current = findEditor();
-          dismiss();
+          overlay.detach();
+          halt();
+          schedule();
         };
         const onCompositionEnd = (event) => {
-          if (inEditor(event.target)) composing.current = null;
+          if (!inEditor(event.target)) return;
+          composing.current = null;
+          schedule();
         };
         const onSubmit = (event) => {
           const card = findCard();
@@ -565,8 +561,10 @@ window.__ModuleLoader__.load({
         const onKeyDown = (event) => {
           if (!inEditor(document.activeElement) || !inEditor(event.target) || event.defaultPrevented
             || findEditor() === composing.current || event.isComposing || event.keyCode === 229) return;
+          const modified = event.altKey || event.ctrlKey || event.metaKey || event.shiftKey;
           if (event.key === 'Escape' || event.key === 'Enter') {
-            if (event.key === 'Escape' && active) {
+            if (!draftEmpty || !editorBlank(findEditor()) || (event.key === 'Enter' && modified)) return;
+            if (event.key === 'Escape' && overlay.isShown()) {
               event.preventDefault();
               event.stopPropagation();
             }
@@ -574,7 +572,7 @@ window.__ModuleLoader__.load({
             return;
           }
           if (!active || !overlay.isShown() || !editorBlank(findEditor())) return;
-          if (event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+          if (event.key !== 'Tab' || modified) return;
           if (inputActions?.insertText?.(state.text, inputActions.captureInsertion?.())) {
             event.preventDefault();
             event.stopPropagation();
@@ -588,12 +586,17 @@ window.__ModuleLoader__.load({
         window.addEventListener('submit', onSubmit, true);
         window.addEventListener('keydown', onKeyDown, true);
         return () => {
+          mutationObserver?.disconnect();
+          resizeObserver?.disconnect();
+          window.removeEventListener('resize', schedule);
+          if (frame !== null) window.cancelAnimationFrame(frame);
+          overlay.detach();
           for (const type of editEvents) window.removeEventListener(type, onEdit, true);
           window.removeEventListener('compositionend', onCompositionEnd, true);
           window.removeEventListener('submit', onSubmit, true);
           window.removeEventListener('keydown', onKeyDown, true);
         };
-      }, [active, state.text, inputActions, overlay, dismiss, findCard, findEditor, inEditor]);
+      }, [active, draftEmpty, state.text, inputActions, t, overlay, halt, dismiss, findCard, findEditor, findSeat, inEditor]);
 
       let announcement = null;
       if (debugEnabled()) {
