@@ -4,8 +4,6 @@
 
 助手一轮回复结束后，插件用**当前会话自己的模型**再发起一次轻量请求，让它以用户口吻写出“你最可能发送的下一句话”，以浅色幽灵文字叠在空输入框内。按 **Tab** 把这句填成可编辑草稿（不会自动发送）；继续输入、按 Esc 或切换到别的会话都会收起它。
 
-> 本仓库是从零重写的独立实现，交互与行为规格对齐 [HanaAyane/dsh-plugin-composer-predictions](https://github.com/HanaAyane/dsh-plugin-composer-predictions) 的最新修复内容（含会话级缓存、多文本块流式聚合、`max-tokens` 截断识别）。没有复用其源码，包名、插件 id、路由与本地存储键均使用自己的命名空间。
-
 ## 使用
 
 - 根据当前对话与助手最新回复生成推荐，沿用最新用户消息的语言和风格。
@@ -98,4 +96,4 @@ npm run pack:plugin
 
 ## 许可
 
-[MIT](./LICENSE)。交互受 Codex 输入预测启发；行为规格对齐 HanaAyane 的 fork，实现为本仓库独立编写。
+[MIT](./LICENSE)。
