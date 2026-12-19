@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="350" viewBox="0 0 1200 350" role="img" aria-labelledby="title description">
+  <title id="title">输入预测 · Composer Predict</title>
+  <desc id="description">DeepSeek Harness 插件。助手回复后，在空输入框里预测下一条消息。按 Tab 将预测填入草稿。</desc>
+  <defs>
+    <linearGradient id="panel" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#10152c"/>
+      <stop offset="1" stop-color="#211a45"/>
+    </linearGradient>
+    <linearGradient id="icon" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#4f7cff"/>
+      <stop offset="1" stop-color="#7b4dff"/>
+    </linearGradient>
+    <linearGradient id="line">
+      <stop stop-color="#829cff" stop-opacity="0"/>
+      <stop offset=".47" stop-color="#829cff" stop-opacity=".65"/>
+      <stop offset="1" stop-color="#bea9ff" stop-opacity="0"/>
+    </linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M32 0H0V32" fill="none" stroke="#c4caff" stroke-opacity=".12"/>
+    </pattern>
+    <clipPath id="canvas">
+      <rect width="1200" height="350" rx="28"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#canvas)">
+    <rect width="1200" height="350" fill="url(#panel)"/>
+    <rect x="575" width="625" height="350" fill="url(#grid)"/>
+    <path d="M575 34v282" stroke="url(#line)"/>
+  </g>
+  <rect x=".5" y=".5" width="1199" height="349" rx="28" fill="none" stroke="#343a58"/>
+
+  <g id="identity">
+    <g transform="translate(56 50) scale(.56)">
+      <rect width="96" height="96" rx="22" fill="url(#icon)"/>
+      <rect x="16" y="22" width="56" height="40" rx="10" fill="#fff" fill-opacity=".14" stroke="#fff" stroke-opacity=".62" stroke-width="2"/>
+      <path d="M29 35v14" stroke="#fff" stroke-width="3" stroke-linecap="round"/>
+      <path d="M37 36h18m-18 7h12" stroke="#fff" stroke-opacity=".55" stroke-width="3" stroke-linecap="round"/>
+      <path d="M69 40c1.2 6.8 3.4 9 10.2 10.2-6.8 1.2-9 3.4-10.2 10.2-1.2-6.8-3.4-9-10.2-10.2 6.8-1.2 9-3.4 10.2-10.2Z" fill="#fff"/>
+      <rect x="27" y="70" width="28" height="5" rx="2.5" fill="#fff" fill-opacity=".38"/>
+    </g>
+    <text x="129" y="83" fill="#c9d1ff" font-size="20" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" letter-spacing="1">DEEPSEEK HARNESS</text>
+    <text x="53" y="197" fill="#fff" font-size="81" font-weight="700" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">输入预测</text>
+    <text x="58" y="242" fill="#abbbff" font-size="24" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Composer Predict</text>
+    <text x="57" y="293" fill="#e1e5fb" font-size="25" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">预测你的下一条消息</text>
+  </g>
+
+  <g id="composer" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">
+    <path d="M637 104h-16v16m504-16h16v16m-504 145h-16v-16m504 16h16v-16" fill="none" stroke="#8e9deb" stroke-opacity=".65" stroke-width="2"/>
+    <rect x="641" y="120" width="480" height="130" rx="20" fill="#100f23" fill-opacity=".7" stroke="#8e9deb" stroke-opacity=".55"/>
+    <path d="M660 169h442" stroke="#9aa8e9" stroke-opacity=".22"/>
+    <text x="662" y="151" fill="#d3daff" font-size="21" font-weight="600">幽灵预测</text>
+    <path d="M670 194v26" stroke="#a8b8ff" stroke-width="2.5" stroke-linecap="round"/>
+    <text x="688" y="215" fill="#b7b8d1" font-size="26">请用一个例子继续讲讲。</text>
+    <path d="M931 250v20h25" fill="none" stroke="#a8b8ff" stroke-width="2" stroke-dasharray="3 5"/>
+    <rect x="957" y="254" width="166" height="50" rx="12" fill="#cdd6ff"/>
+    <text x="974" y="286" fill="#171a36" font-size="20" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Tab</text>
+    <path d="M1026 267v24" stroke="#59638e" stroke-opacity=".64"/>
+    <text x="1040" y="286" fill="#171a36" font-size="19" font-weight="600">填入草稿</text>
+  </g>
+</svg>
