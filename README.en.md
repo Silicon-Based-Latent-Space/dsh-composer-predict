@@ -30,10 +30,16 @@ Typing hides the suggestion. Clear your draft to **bring back the same suggestio
 2. In DSH, open **Plugins → Add plugin** and enter the full path to the package. If you're upgrading, uninstall the older version first.
 3. Enable **Composer Predict** and restart DSH. After a new reply, the suggestion appears in the empty composer.
 
-The switch is under **Settings → General → Show predictions**. Each suggestion makes one additional request to the conversation's current model and counts toward its usage. Predictions prefer low reasoning effort where supported and preserve lighter adapter defaults. On hosts that distinguish visitor identities, predictions are available to the host owner.
+## Choose a separate prediction model
+
+Open **Settings → General → Model for input predictions**. Filter by provider or search for a lower-cost model. Your conversation model stays unchanged. Choose **Use current model** to restore the default. No other plugin is required.
+
+Each prediction sends recent user and assistant text to the selected model in one extra call. If the selected model fails, the plugin skips that prediction without retrying on the conversation model. Predictions prefer low reasoning effort where supported and preserve lighter adapter defaults. On hosts that distinguish visitor identities, predictions are available to the host owner.
+
+Both editions share the enable switch and prediction model in local browser storage. When both are enabled, the Silicon-based edition handles predictions. Configure it under **DSH Silicon-based settings → General → Composer Predict**. Disabling that plugin restores the standalone edition. Other Silicon-based plugins can run alongside it.
 
 ## Development
 
-Use Node.js 22 or later and run `npm run check`. Run `npm run pack:plugin` to build the install package in `dist/`.
+Use Node.js 22 or later and run `npm ci`. After editing `src/`, run `npm run build` to regenerate `client.js`, then `npm run check`. Run `npm run pack:plugin` to build the install package in `dist/`. The picker is adapted from the [Silicon-based collection](./NOTICE.txt).
 
 <p align="center"><a href="./LICENSE">MIT License</a></p>

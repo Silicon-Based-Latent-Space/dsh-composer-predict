@@ -637,6 +637,70 @@ test('a suggestion survives a gap between editor removal and replacement', async
   assert.equal(replacement.style.minHeight, '');
 });
 
+const modelKey = 'dsh.silicon-based.composer-predict.model';
+const bundledDock = 'composer-predict-silicon-based';
+const cheap = { provider: 'other', model: 'small' };
+
+test('standalone picker reads the host catalog, persists a prediction model and resets to the session', async (t) => {
+  const groups = [{ id: 'other', name: 'Other', models: [{ id: 'small', name: 'Small' }] }];
+  const env = await setup(t, { models: { catalog: async () => ({ ok: true, value: { groups } }) } });
+  const picker = env.modelChoice();
+  assert.equal(picker.label, '输入预测使用的模型');
+  assert.equal(picker.value, null);
+  assert.equal((await picker.catalog.load()).groups, groups);
+  assert.equal(picker.onChange({ provider: '', model: 'small' }), false);
+  assert.equal(picker.onChange(cheap), true);
+  const saved = env.window.localStorage.getItem(modelKey);
+  assert.deepEqual(JSON.parse(saved), cheap);
+  await ready(env);
+  assert.deepEqual(JSON.parse(env.requests[0].init.body).model, cheap);
+  const restored = await setup(t, { storage: { [modelKey]: saved } });
+  assert.equal(restored.modelChoice().value.model, 'small');
+  await ready(restored);
+  assert.deepEqual(JSON.parse(restored.requests[0].init.body).model, cheap);
+  assert.equal(env.modelChoice().onChange(null), true);
+  assert.equal(env.ghost(), null);
+  assert.equal(env.window.localStorage.getItem(modelKey), null);
+  await env.finishTurn();
+  await env.advance(350);
+  assert.equal('model' in JSON.parse(env.requests[1].init.body), false);
+});
+
+test('changing models in another window aborts the old request and preserves the enable switch', async (t) => {
+  const env = await setup(t);
+  await env.finishTurn();
+  await env.advance(350);
+  await env.storageChange(modelKey, JSON.stringify(cheap));
+  assert.equal(env.requests[0].aborted, true);
+  assert.equal(env.switchRow().props['aria-checked'], true);
+  await env.finishTurn();
+  await env.advance(350);
+  assert.deepEqual(JSON.parse(env.requests[1].init.body).model, cheap);
+});
+
+test('only the active Silicon-based prediction dock takes over, in either load order', async (t) => {
+  const env = await setup(t, { dockIds: [bundledDock] });
+  await env.finishTurn();
+  await env.advance(500);
+  assert.equal(env.requests.length, 0);
+  assert.equal(env.switchRow(), null);
+  env.window.localStorage.setItem(modelKey, JSON.stringify(cheap));
+  env.setDockIds(['prompt-optimizer-silicon-based', 'composer-effects-silicon-based']);
+  await ready(env);
+  assert.deepEqual(JSON.parse(env.requests[0].init.body).model, cheap);
+  env.setDockIds([bundledDock]);
+  assert.equal(env.ghost(), null);
+  assert.equal((await env.event('keydown', { key: 'Tab' })).defaultPrevented, false);
+  env.setDockIds([]);
+  await env.finishTurn();
+  await env.advance(350);
+  env.setDockIds([bundledDock]);
+  assert.equal(env.requests[1].aborted, true);
+  await env.finishTurn();
+  await env.advance(500);
+  assert.equal(env.requests.length, 2);
+});
+
 test('settings switch reflects and persists the preference', async (t) => {
   const env = await setup(t);
   assert.equal(env.switchRow().props['aria-checked'], true);

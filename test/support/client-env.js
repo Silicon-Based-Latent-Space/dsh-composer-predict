@@ -564,12 +564,22 @@ export async function createClientEnv(options = {}) {
   if (factoryResult === null) throw new Error('client.js did not register a module');
 
   const registered = { locale: null, slots: new Map() };
+  let dockIds = options.dockIds ?? [];
+  const dockListeners = new Set();
   const ctx = {
+    get: key => key === 'remote.models' ? options.models : undefined,
     effect(callback) { return callback(); },
     locale: {
       register(namespace, dictionaries) { registered.locale = { namespace, dictionaries }; return () => {}; },
     },
     slots: {
+      entriesOfSlot(name) {
+        return name === 'conversation.input.dock' ? dockIds.map(id => ({ options: { id } })) : [];
+      },
+      subscribe(name, notify) {
+        if (name === 'conversation.input.dock') dockListeners.add(notify);
+        return () => dockListeners.delete(notify);
+      },
       inject(_name, callback) { return callback(); },
       register(slotOptions, component) {
         registered.slots.set(slotOptions.name, { options: slotOptions, component });
@@ -619,6 +629,11 @@ export async function createClientEnv(options = {}) {
     get card() { return dom.card; }, get grow() { return dom.grow; }, get editor() { return dom.editor; },
     get placeholder() { return dom.placeholder; }, get button() { return dom.button; },
     registered, module: factoryResult, inputActions, baseProps, requests, mountDock,
+    setDockIds(ids) {
+      dockIds = ids;
+      for (const notify of dockListeners) notify();
+    },
+    modelChoice() { return findNode(env.settings.tree, node => node.props?.catalog)?.props; },
     slotComponent: dockSlot.component,
     t,
 
